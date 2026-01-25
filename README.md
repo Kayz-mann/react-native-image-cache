@@ -149,6 +149,8 @@ imageCacheService.updateConfig(instagramLikePreset);
 | `instagramLikePreset` | 300 MB | 60 days | 6 | Yes (85%) | Social media apps |
 | `ecommercePreset` | 150 MB | 45 days | 4 | No | Marketplace/product images |
 
+> **Note on Compression:** When compression is enabled, the library uses a **lossless compression algorithm** that reduces file size while maintaining 100% image quality. The percentages shown (70%, 75%, 85%) represent quality settings that balance compression efficiency with visual fidelity, but the compression itself preserves the original image data without degradation.
+
 ### Custom Configuration
 
 ```tsx
