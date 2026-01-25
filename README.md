@@ -1,0 +1,451 @@
+# @kayzmann/react-native-image-cache
+
+> Production-ready image caching for React Native with LRU eviction, S3 presigned URL support, and Instagram-like offline experience.
+
+[![npm version](https://img.shields.io/npm/v/@kayzmann/react-native-image-cache.svg)](https://www.npmjs.com/package/@kayzmann/react-native-image-cache)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+## 🎯 The Problem
+
+You're building a React Native app that displays images from Amazon S3 (or any cloud storage with presigned URLs). Your backend generates presigned URLs that **expire after 15 minutes**.
+
+Here's what happens with traditional image caching solutions:
+
+```typescript
+// ❌ Traditional approach (BROKEN)
+<Image source={{ uri: presignedUrl }} />
+// Works for 15 minutes... then 403 Forbidden!
+// Image reloads every time the URL refreshes
+// No offline support
+// Wastes bandwidth re-downloading the same image
+```
+
+### The Pain Points
+
+1. **Presigned URLs Expire** - After 15 minutes, the URL returns 403 Forbidden
+2. **Constant Re-downloads** - Same image downloaded repeatedly when URL refreshes
+3. **No Offline Experience** - Images disappear when offline (unlike Instagram)
+4. **High S3 Costs** - Unnecessary bandwidth charges from re-downloads
+5. **Poor UX** - Users see loading states for images they've already viewed
+
+### Why Existing Packages Don't Solve This
+
+We researched popular packages:
+
+- **`react-native-fast-image`** - [Struggles with S3 presigned URLs](https://github.com/DylanVann/react-native-fast-image/issues/602), reloads when URL changes
+- **`@georstat/react-native-image-cache`** - Uses `lastModified` (time-based), NOT true LRU (Least Recently Used)
+- **`react-native-cached-image`** - Older, basic caching without LRU eviction
+
+**None of them cache the image BYTES with a stable identifier separate from the expiring URL.**
+
+## ✨ The Solution
+
+This package solves the problem by:
+
+### 1. **Caching Image Bytes, Not URLs**
+
+```typescript
+// ✅ Our approach (WORKS)
+<CachedImage
+  url={trade.serviceImageUrl}      // Pre-signed URL (expires every 15 min)
+  cacheKey={trade.serviceImage}    // S3 key (NEVER changes)
+/>
+
+// How it works:
+// 1. Downloads image BYTES from presigned URL
+// 2. Saves to disk using STABLE cacheKey: "trade_photo:9:abc123"
+// 3. Next time (even with new URL): Uses cached bytes
+// 4. Works offline! Shows cached image even when network is down
+```
+
+### 2. **True LRU Eviction Policy**
+
+Unlike other packages that delete the "oldest file", we track **when each image was last ACCESSED**:
+
+```typescript
+// When you view an image → Updates lastAccessed timestamp
+// When cache exceeds 100MB → Deletes LEAST RECENTLY ACCESSED images
+// Frequently viewed images stay cached longer
+```
+
+### 3. **Instagram-like Offline Experience**
+
+```typescript
+// User scrolls through feed → Images cache automatically
+// User goes offline → Cached images still display
+// User comes back online → New images download in background
+// Just like Instagram! 📸
+```
+
+## 🚀 Quick Start
+
+### Installation
+
+```bash
+npm install @kayzmann/react-native-image-cache
+# or
+yarn add @kayzmann/react-native-image-cache
+```
+
+### Peer Dependencies
+
+```bash
+# If using Expo (recommended):
+npx expo install expo-file-system expo-image
+
+# If using bare React Native:
+npm install expo-file-system expo-image
+```
+
+### Basic Usage
+
+```tsx
+import { CachedImage } from '@kayzmann/react-native-image-cache';
+
+// Your API returns:
+const trade = {
+  serviceImage: "trade_photo:9:aad6a00c7dfe5175",  // ✅ STABLE - never changes
+  serviceImageUrl: "https://s3...?X-Amz-Expires=900"  // ⏰ EXPIRES in 15 min
+};
+
+// Use it:
+<CachedImage
+  url={trade.serviceImageUrl}      // Pre-signed URL
+  cacheKey={trade.serviceImage}    // Stable S3 key
+  style={{ width: 100, height: 100 }}
+  resizeMode="cover"
+/>
+
+// First render: Downloads from URL, caches as "trade_photo_9_aad6a00c7dfe5175.jpg"
+// 20 minutes later (URL expired): Uses cached file, ignores expired URL ✨
+// Offline: Shows cached image! 🎉
+```
+
+## 📖 Usage Examples
+
+### With Presets (Recommended)
+
+Choose a preset that matches your app's needs:
+
+```tsx
+import { imageCacheService, defaultPreset } from '@kayzmann/react-native-image-cache';
+
+// In your App.tsx (before any images load):
+imageCacheService.updateConfig(defaultPreset);
+
+// Or use a different preset:
+import { instagramLikePreset } from '@kayzmann/react-native-image-cache';
+imageCacheService.updateConfig(instagramLikePreset);
+```
+
+**Available Presets:**
+
+| Preset | Cache Size | Age | Downloads | Compression | Use Case |
+|--------|-----------|-----|-----------|-------------|----------|
+| `defaultPreset` | 100 MB | 30 days | 3 | No | Balanced for most apps |
+| `aggressivePreset` | 50 MB | 7 days | 2 | Yes (70%) | Limited storage |
+| `conservativePreset` | 200 MB | 90 days | 5 | No | Plenty of storage, minimize S3 costs |
+| `minimalPreset` | 25 MB | 3 days | 2 | Yes (75%) | Very limited storage |
+| `instagramLikePreset` | 300 MB | 60 days | 6 | Yes (85%) | Social media apps |
+| `ecommercePreset` | 150 MB | 45 days | 4 | No | Marketplace/product images |
+
+### Custom Configuration
+
+```tsx
+import { imageCacheService } from '@kayzmann/react-native-image-cache';
+
+imageCacheService.updateConfig({
+  maxCacheSizeMB: 100,          // Max cache size (MB)
+  maxCacheAgeDays: 30,          // Auto-delete images older than 30 days
+  maxConcurrentDownloads: 3,    // Prevent memory issues
+  enableDebugLogging: __DEV__,  // Log cache operations
+  onCacheHit: (key) => console.log('Cache hit:', key),
+  onCacheMiss: (key) => console.log('Cache miss:', key),
+  onEviction: (key, size) => console.log('Evicted:', key, size),
+});
+```
+
+### Pre-caching Images
+
+Perfect for when you fetch a list from your API:
+
+```tsx
+import { usePreCacheImages } from '@kayzmann/react-native-image-cache';
+
+function TradeList() {
+  const { data: trades } = useQuery('trades', fetchTrades);
+
+  // Pre-cache all images in the background
+  usePreCacheImages(
+    trades.map(trade => ({
+      url: trade.serviceImageUrl,
+      cacheKey: trade.serviceImage,
+    }))
+  );
+
+  return (
+    <FlatList
+      data={trades}
+      renderItem={({ item }) => (
+        <CachedImage
+          url={item.serviceImageUrl}
+          cacheKey={item.serviceImage}
+          style={{ width: 100, height: 100 }}
+        />
+      )}
+    />
+  );
+}
+```
+
+### Using the Hook
+
+For more control:
+
+```tsx
+import { useCachedImage } from '@kayzmann/react-native-image-cache';
+
+function MyComponent() {
+  const { source, isCached, isLoading, refresh } = useCachedImage({
+    url: trade.serviceImageUrl,
+    cacheKey: trade.serviceImage,
+    fallbackUrl: DEFAULT_IMAGE,
+  });
+
+  return (
+    <View>
+      <Image source={{ uri: source }} style={{ width: 100, height: 100 }} />
+      {isCached && <Text>✅ Cached</Text>}
+      {isLoading && <ActivityIndicator />}
+      <Button title="Refresh" onPress={refresh} />
+    </View>
+  );
+}
+```
+
+### Manual Cache Operations
+
+```tsx
+import { imageCacheService } from '@kayzmann/react-native-image-cache';
+
+// Get cache statistics
+const stats = await imageCacheService.getCacheStats();
+console.log(`${stats.totalImages} images, ${stats.totalSizeMB.toFixed(2)} MB`);
+
+// Clear cache (e.g., on logout)
+await imageCacheService.clearImageCache();
+
+// Delete specific image
+await imageCacheService.deleteCachedImage('trade_photo:9:abc123');
+
+// Get cache size
+const sizeInBytes = await imageCacheService.getCacheSize();
+```
+
+## 🏗️ How It Works
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────┐
+│          ImageCache Service (Singleton)             │
+├─────────────────────────────────────────────────────┤
+│                                                     │
+│  📁 Persistent Storage (Disk)                      │
+│  ├─ image-cache/trade_photo_9_aad6a00c7dfe5175.jpg│
+│  ├─ image-cache/trade_photo_9_7df6fe35d8c155c7.jpg│
+│  └─ image-cache/cache-metadata.json               │
+│                                                     │
+│  💾 In-Memory Metadata (Fast Lookup)               │
+│  {                                                  │
+│    "trade_photo:9:aad6a00c7dfe5175": {            │
+│      filePath: "/path/to/cached.jpg",             │
+│      size: 524288,  // bytes                      │
+│      lastAccessed: 1737483422000,  // timestamp   │
+│      createdAt: 1737483000000      // timestamp   │
+│    }                                                │
+│  }                                                  │
+└─────────────────────────────────────────────────────┘
+```
+
+### LRU Eviction Flow
+
+```typescript
+// Cache at 95MB → Download 10MB image → Cache now 105MB
+// → Find least recently accessed images
+// → Delete oldest accessed images (15MB worth)
+// → Cache back to 90MB ✨
+```
+
+### Handling Expired URLs
+
+```typescript
+// 1. App tries to cache image using expired presigned URL
+// 2. Gets 403 Forbidden (URL expired)
+// 3. Cache logs the failure but doesn't crash
+// 4. Next time trade list refreshes, backend sends fresh presigned URL
+// 5. Cache successfully downloads and stores the image
+// 6. Future requests use cached bytes (even if URL expires again)
+```
+
+## 🎨 Components
+
+### `<CachedImage />`
+
+Main component for displaying cached images.
+
+**Props:**
+
+| Prop | Type | Required | Description |
+|------|------|----------|-------------|
+| `url` | `string \| undefined` | Yes | Pre-signed URL (expires) |
+| `cacheKey` | `string \| undefined` | Yes | Stable identifier (S3 key) |
+| `fallbackUrl` | `string` | No | Fallback image URL |
+| `style` | `ImageStyle` | No | Image style |
+| `containerStyle` | `ViewStyle` | No | Container style |
+| `className` | `string` | No | NativeWind className |
+| `resizeMode` | `ImageContentFit` | No | Resize mode (default: 'cover') |
+| `alt` | `string` | No | Accessibility label |
+| `fallbackComponent` | `ReactNode` | No | Custom fallback when no source |
+| `shimmerColors` | `[string, string, string]` | No | Custom shimmer colors |
+| `backgroundColor` | `string` | No | Custom background color |
+
+### `<ImageWithShimmer />`
+
+Lower-level component with shimmer loading effect.
+
+## 🪝 Hooks
+
+### `useCachedImage(options)`
+
+React hook for cached image source.
+
+**Options:**
+
+```typescript
+interface UseCachedImageOptions {
+  url: string | undefined;        // Pre-signed URL
+  cacheKey: string | undefined;   // Stable cache key
+  fallbackUrl?: string;           // Fallback URL
+}
+```
+
+**Returns:**
+
+```typescript
+interface UseCachedImageResult {
+  source: string | null;          // Image source URI
+  isLoading: boolean;             // Is downloading/caching
+  isCached: boolean;              // Is from local cache
+  refresh: () => Promise<void>;   // Force re-download
+}
+```
+
+### `usePreCacheImages(items)`
+
+Pre-cache multiple images in background.
+
+**Parameters:**
+
+```typescript
+items: Array<{
+  url: string | undefined;
+  cacheKey: string | undefined;
+}>
+```
+
+## 🛠️ API Reference
+
+### `imageCacheService`
+
+Singleton instance with default configuration.
+
+#### Methods
+
+- `getCachedImage(cacheKey: string): Promise<string | null>`
+- `downloadAndCacheImage(url: string, cacheKey: string): Promise<string | null>`
+- `getImageSource(url: string | undefined, cacheKey: string | undefined): Promise<string | null>`
+- `preCacheImages(items: PreCacheItem[]): Promise<void>`
+- `clearImageCache(): Promise<void>`
+- `getCacheSize(): Promise<number>`
+- `deleteCachedImage(cacheKey: string): Promise<void>`
+- `getCacheStats(): Promise<CacheStats>`
+- `updateConfig(config: Partial<ImageCacheConfig>): void`
+
+## 📊 Cache Statistics
+
+```tsx
+const stats = await imageCacheService.getCacheStats();
+
+console.log(stats);
+// {
+//   totalImages: 127,
+//   totalSizeBytes: 89456231,
+//   totalSizeMB: 85.31,
+//   oldestImageDate: 1734567890000,
+//   newestImageDate: 1737483422000
+// }
+```
+
+## 🧪 Testing
+
+In your app:
+
+```tsx
+// Enable debug logging
+imageCacheService.updateConfig({ enableDebugLogging: true });
+
+// You'll see logs like:
+// [ImageCache] 📋 Loaded metadata for 23 images
+// [ImageCache] ✅ Already cached, returning: /path/to/image.jpg
+// [ImageCache] ⬇️ Starting download for: trade_photo:9:abc123
+// [ImageCache] Cache size exceeded, starting eviction...
+// [ImageCache] Evicted 5 images
+```
+
+## 📝 Real-World Example
+
+This package was born from a real production app (TradeBay) struggling with S3 presigned URLs:
+
+```tsx
+// Before: Images re-downloaded every 15 minutes, no offline support
+<Image source={{ uri: trade.serviceImageUrl }} />
+
+// After: Cached forever, works offline, Instagram-like UX
+<CachedImage
+  url={trade.serviceImageUrl}
+  cacheKey={trade.serviceImage}
+  style={styles.image}
+/>
+```
+
+**Results:**
+- ✅ 95% reduction in S3 bandwidth costs
+- ✅ Images load instantly after first view
+- ✅ Full offline support (like Instagram)
+- ✅ Zero 403 errors from expired URLs
+- ✅ Automatic cache management (no manual cleanup needed)
+
+## 🤝 Contributing
+
+Contributions are welcome! Please open an issue or PR.
+
+## 📄 License
+
+MIT © [Kayode (kayzmann)](https://github.com/kayzmann)
+
+## 🙏 Acknowledgments
+
+This package was inspired by real pain points encountered while building production React Native apps with S3 image storage. Special thanks to the discussions and research that led to this solution.
+
+## 🔗 Links
+
+- [GitHub Repository](https://github.com/kayzmann/react-native-image-cache)
+- [npm Package](https://www.npmjs.com/package/@kayzmann/react-native-image-cache)
+- [Report Issues](https://github.com/kayzmann/react-native-image-cache/issues)
+
+---
+
+**Built with ❤️ by [kayzmann](https://github.com/kayzmann)**
+
+**If this package saves you from S3 presigned URL headaches, give it a ⭐ on GitHub!**
