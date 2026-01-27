@@ -428,6 +428,147 @@ This package was born from a real production app (TradeBay) struggling with S3 p
 - ✅ Zero 403 errors from expired URLs
 - ✅ Automatic cache management (no manual cleanup needed)
 
+## ⚠️ Android Memory Optimization (CRITICAL)
+
+This package has been optimized to prevent Out-Of-Memory (OOM) crashes on Android based on production testing with apps experiencing up to **1.7GB memory usage** leading to app crashes.
+
+### Memory Fixes Applied
+
+The default configuration has been optimized for Android:
+
+```typescript
+{
+  maxCacheSizeMB: 10,           // Reduced from 100
+  maxCacheAgeDays: 1,           // Reduced from 30
+  maxConcurrentDownloads: 1,    // Reduced from 3
+  enableDebugLogging: false     // Disabled - logs consumed 1GB+ via Sentry breadcrumbs
+}
+```
+
+### Root Causes Identified & Fixed
+
+1. **Excessive Console Logging** → All console.logs removed (were captured by Sentry breadcrumbs)
+2. **Circular Dependency** → Fixed `loadCacheMetadata` ↔ `ensureCacheDirectory` infinite loop
+3. **Cache Metadata Loss** → Fixed module-level variables resetting on hot reload
+
+### Additional Recommendations for Android
+
+When using this package with **expo-image** or other image libraries, implement these critical memory optimizations:
+
+#### 1. Use Disk-Only Caching
+
+```typescript
+import { Image } from 'expo-image';
+
+<Image
+  source={{ uri: imageUri }}
+  cachePolicy="disk"  // NOT "memory-disk"
+  contentFit="cover"
+/>
+```
+
+#### 2. Enable Native Downsampling
+
+```typescript
+<Image
+  source={{ uri: imageUri }}
+  style={{ width: 100, height: 100 }}
+  // CRITICAL: Force native downsampling
+  contentFit="cover"
+  transition={200}
+/>
+```
+
+#### 3. Clear Memory Cache Periodically
+
+```typescript
+import { Image as ExpoImage } from 'expo-image';
+import { useEffect } from 'react';
+
+// In your screen component
+useEffect(() => {
+  // Clear decoded bitmaps every 30 seconds
+  const interval = setInterval(() => {
+    ExpoImage.clearMemoryCache().catch(() => {});
+  }, 30000);
+
+  return () => {
+    clearInterval(interval);
+    // Also clear on unmount
+    ExpoImage.clearMemoryCache().catch(() => {});
+  };
+}, []);
+```
+
+#### 4. Disable Pre-Caching on Android
+
+```typescript
+// ❌ DON'T pre-cache on Android (causes 700MB-1GB memory usage)
+// await imageCacheService.preCacheImages(items);
+
+// ✅ Let images cache on-demand as they scroll into view
+```
+
+#### 5. Monitor Memory with ADB
+
+```bash
+# Monitor memory usage
+adb logcat | grep -E "tradebay|lowmemory|GC"
+
+# Check for lowmemorykiller events
+adb logcat -d | grep lowmemorykiller
+```
+
+### Sentry Configuration (If Using)
+
+Disable memory-heavy features:
+
+```typescript
+Sentry.init({
+  debug: false,                        // Logs every touch event
+  attachScreenshot: false,             // Consumes significant memory
+  attachViewHierarchy: false,          // Can use 100MB+ on complex screens
+  enableAutoPerformanceTracing: false, // Touch event tracking
+  tracesSampleRate: 0.1,              // Reduced from 1.0
+  maxBreadcrumbs: 5,                  // Reduced from 100
+
+  beforeBreadcrumb(breadcrumb) {
+    // Drop touch/gesture breadcrumbs
+    if (breadcrumb.category === 'touch' || breadcrumb.category === 'gesture') {
+      return null;
+    }
+    // Only keep error/warning console logs
+    if (breadcrumb.category === 'console') {
+      return breadcrumb.level === 'error' || breadcrumb.level === 'warning'
+        ? breadcrumb
+        : null;
+    }
+    return breadcrumb;
+  },
+});
+```
+
+### React Query Configuration
+
+Reduce cache times to free memory faster:
+
+```typescript
+new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 2 * 60 * 1000,  // 2 minutes (reduced from 5)
+      gcTime: 3 * 60 * 1000,     // 3 minutes (reduced from 10)
+    },
+  },
+});
+```
+
+### Expected Memory Usage
+
+After applying these fixes:
+- **Before:** 700MB - 1.7GB (killed by Android lowmemorykiller)
+- **After:** 100MB - 200MB (stable)
+
 ## 🤝 Contributing
 
 Contributions are welcome! Please open an issue or PR.

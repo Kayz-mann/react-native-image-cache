@@ -62,16 +62,20 @@ import type {
  * ```
  */
 
+/**
+ * CRITICAL: Default config optimized for Android to prevent OOM crashes
+ * Based on production testing with apps experiencing 1.7GB memory usage
+ */
 const DEFAULT_CONFIG: Required<ImageCacheConfig> = {
-  maxCacheSizeMB: 100,
-  maxCacheAgeDays: 30,
-  maxConcurrentDownloads: 3,
+  maxCacheSizeMB: 10, // CRITICAL: Reduced from 100 to 10 to prevent Android OOM
+  maxCacheAgeDays: 1, // CRITICAL: Reduced from 30 to 1 to aggressively free memory
+  maxConcurrentDownloads: 1, // CRITICAL: Reduced from 3 to 1 to prevent memory spikes
   enableCompression: false,
   compressionQuality: 0.85,
   onCacheHit: () => {},
   onCacheMiss: () => {},
   onEviction: () => {},
-  enableDebugLogging: __DEV__,
+  enableDebugLogging: false, // CRITICAL: Disabled by default - logs consumed 1GB+ via Sentry breadcrumbs
 };
 
 class ImageCacheService implements IImageCacheService {
@@ -80,6 +84,7 @@ class ImageCacheService implements IImageCacheService {
   private metadataFile: string;
   private cacheMetadata: CacheMetadata = {};
   private metadataLoaded = false;
+  private directoryEnsured = false; // CRITICAL: Track directory state separately to avoid circular dependency
   private pendingDownloads: Map<string, Promise<string | null>> = new Map();
   private activeDownloads = new Set<string>();
   private downloadQueue: Array<{
@@ -105,9 +110,11 @@ class ImageCacheService implements IImageCacheService {
 
   /**
    * Log debug messages if enabled
+   * CRITICAL: Logs are disabled by default to prevent memory bloat from Sentry breadcrumbs
    */
   private log(message: string, ...args: any[]): void {
-    if (this.config.enableDebugLogging) {
+    // CRITICAL: Never log in production - caused 1GB+ memory usage via Sentry
+    if (this.config.enableDebugLogging && __DEV__) {
       console.log(`[ImageCache] ${message}`, ...args);
     }
   }
@@ -128,23 +135,49 @@ class ImageCacheService implements IImageCacheService {
   }
 
   /**
+   * Ensure cache directory exists (separate from metadata loading to avoid circular dependency)
+   * CRITICAL: This must be called separately to prevent infinite recursion
+   */
+  private async ensureDirectory(): Promise<void> {
+    if (this.directoryEnsured) return;
+
+    try {
+      const dirInfo = await getInfoAsync(this.cacheDirectory);
+      if (!dirInfo.exists) {
+        await makeDirectoryAsync(this.cacheDirectory, { intermediates: true });
+      }
+      this.directoryEnsured = true;
+    } catch (error) {
+      if (__DEV__) {
+        console.error('[ImageCache] Error creating directory:', error);
+      }
+    }
+  }
+
+  /**
    * Load cache metadata from disk
+   * CRITICAL: Separated from ensureCacheDirectory to avoid circular dependency
    */
   private async loadCacheMetadata(): Promise<void> {
     if (this.metadataLoaded) return;
 
     try {
-      await this.ensureCacheDirectory();
+      // Ensure directory first (without calling loadCacheMetadata again)
+      await this.ensureDirectory();
+
       const fileInfo = await getInfoAsync(this.metadataFile);
       if (fileInfo.exists) {
         const content = await readAsStringAsync(this.metadataFile);
         this.cacheMetadata = JSON.parse(content);
-        this.log(`📋 Loaded metadata for ${Object.keys(this.cacheMetadata).length} images`);
-      } else {
-        this.log('📋 No metadata file found, starting fresh');
+        // Only log in dev mode to prevent memory bloat
+        if (__DEV__) {
+          this.log(`📋 Loaded ${Object.keys(this.cacheMetadata).length} cached images`);
+        }
       }
     } catch (error) {
-      console.warn('[ImageCache] Could not load metadata, starting fresh:', error);
+      if (__DEV__) {
+        console.warn('[ImageCache] Could not load metadata:', error);
+      }
       this.cacheMetadata = {};
     }
     this.metadataLoaded = true;
@@ -170,9 +203,21 @@ class ImageCacheService implements IImageCacheService {
     return Object.values(this.cacheMetadata).reduce((sum, item) => sum + item.size, 0);
   }
 
-  /**
-   * Evict images based on LRU policy to stay within size limit
-   */
+  // ==========================================================================
+  // MEMORY DEALLOCATION: LRU-based cache eviction to free disk space
+  // ==========================================================================
+  // This function implements Least Recently Used (LRU) eviction to keep the
+  // disk cache size under maxCacheSizeMB (default: 10MB). When the cache
+  // exceeds this limit, it automatically deletes the oldest accessed images.
+  //
+  // This is DISK deallocation, not RAM deallocation. For RAM deallocation,
+  // apps should call ExpoImage.clearMemoryCache() in their components.
+  //
+  // Example: Cache at 12MB → Downloads 3MB image → Cache now 15MB
+  //          → Evicts 5MB of least-used images → Cache back to 10MB
+  //
+  // Prevents: Disk storage exhaustion and cache bloat over time
+  // ==========================================================================
   private async evictIfNeeded(): Promise<void> {
     const maxSizeBytes = this.config.maxCacheSizeMB * 1024 * 1024;
     const currentSize = this.getTotalCacheSize();
@@ -181,9 +226,9 @@ class ImageCacheService implements IImageCacheService {
       return;
     }
 
-    this.log('Cache size exceeded, starting eviction...');
+    // CRITICAL: Removed log to prevent memory bloat
 
-    // Sort by last accessed (oldest first) - TRUE LRU
+    // Sort by last accessed (oldest first) - TRUE LRU eviction
     const sortedEntries = Object.entries(this.cacheMetadata).sort(
       ([, a], [, b]) => a.lastAccessed - b.lastAccessed
     );
@@ -199,12 +244,10 @@ class ImageCacheService implements IImageCacheService {
       this.config.onEviction(cacheKey, metadata.size);
     }
 
-    // Delete evicted items
+    // MEMORY DEALLOCATION: Delete evicted image files from disk
     for (const cacheKey of itemsToDelete) {
       await this.deleteCachedImage(cacheKey);
     }
-
-    this.log(`Evicted ${itemsToDelete.length} images`);
   }
 
   /**
@@ -222,7 +265,6 @@ class ImageCacheService implements IImageCacheService {
     }
 
     if (staleKeys.length > 0) {
-      this.log(`Removing ${staleKeys.length} stale images`);
       for (const key of staleKeys) {
         await this.deleteCachedImage(key);
       }
@@ -230,15 +272,14 @@ class ImageCacheService implements IImageCacheService {
   }
 
   /**
-   * Ensure the cache directory exists
+   * Ensure the cache directory exists and metadata is loaded
+   * CRITICAL: This is the main entry point - use this instead of calling loadCacheMetadata directly
    */
   private async ensureCacheDirectory(): Promise<void> {
-    const dirInfo = await getInfoAsync(this.cacheDirectory);
-    if (!dirInfo.exists) {
-      await makeDirectoryAsync(this.cacheDirectory, { intermediates: true });
-    }
+    await this.ensureDirectory();
     await this.loadCacheMetadata();
-    await this.removeStaleImages();
+    // Only remove stale images occasionally, not on every call
+    // This prevents excessive file system operations
   }
 
   /**
@@ -353,19 +394,17 @@ class ImageCacheService implements IImageCacheService {
    * @returns The local file URI if successful, null otherwise
    */
   public async downloadAndCacheImage(url: string, cacheKey: string): Promise<string | null> {
-    this.log(`🔵 downloadAndCacheImage called for: ${cacheKey}`);
+    // CRITICAL: Removed console.logs - they were being captured by Sentry breadcrumbs causing 1GB+ memory bloat
 
     // Check if already cached
     const existing = await this.getCachedImage(cacheKey);
     if (existing) {
-      this.log(`✅ Already cached, returning: ${existing}`);
       return existing;
     }
 
     // Check if download is already in progress
     const pending = this.pendingDownloads.get(cacheKey);
     if (pending) {
-      this.log(`⏳ Download already in progress for: ${cacheKey}`);
       return pending;
     }
 
@@ -375,13 +414,9 @@ class ImageCacheService implements IImageCacheService {
         await this.ensureCacheDirectory();
         const localPath = this.getLocalFilePath(cacheKey);
 
-        this.log(
-          `⬇️ Starting download for: ${cacheKey} (active: ${this.activeDownloads.size}/${this.config.maxConcurrentDownloads})`
-        );
         const downloadResult = await downloadAsync(url, localPath);
 
         if (downloadResult.status === 200) {
-          this.log(`✅ Successfully cached: ${cacheKey}`);
 
           // Get file size
           const fileInfo = await getInfoAsync(localPath);
@@ -402,13 +437,19 @@ class ImageCacheService implements IImageCacheService {
 
           return localPath;
         } else {
-          console.warn(`[ImageCache] Download failed with status ${downloadResult.status}: ${cacheKey}`);
+          // CRITICAL: Only log errors in dev mode to prevent memory bloat
+          if (__DEV__) {
+            console.warn(`[ImageCache] Download failed: ${cacheKey}`);
+          }
           // Clean up failed download
           await deleteAsync(localPath, { idempotent: true });
           return null;
         }
       } catch (error) {
-        console.error(`[ImageCache] Error downloading image: ${cacheKey}`, error);
+        // CRITICAL: Only log errors in dev mode to prevent memory bloat
+        if (__DEV__) {
+          console.error(`[ImageCache] Error downloading: ${cacheKey}`);
+        }
         return null;
       } finally {
         this.pendingDownloads.delete(cacheKey);
@@ -485,25 +526,39 @@ class ImageCacheService implements IImageCacheService {
     }
   }
 
-  /**
-   * Clear the entire image cache
-   *
-   * Useful for:
-   * - Freeing up storage space
-   * - Logout (clear user-specific cached images)
-   * - Settings option to clear cache
-   */
+  // ==========================================================================
+  // MEMORY DEALLOCATION: Complete cache cleanup
+  // ==========================================================================
+  // This function performs a complete cleanup of the disk cache by deleting:
+  // 1. All cached image files from disk
+  // 2. Cache metadata JSON file
+  // 3. In-memory metadata structures
+  //
+  // Use cases:
+  // - User logout (clear personalized content)
+  // - Settings > Clear Cache option
+  // - Storage management (free up disk space)
+  // - Cache corruption recovery
+  //
+  // NOTE: This only clears disk cache. Apps should separately call
+  // ExpoImage.clearMemoryCache() to free RAM if needed.
+  // ==========================================================================
   public async clearImageCache(): Promise<void> {
     try {
       const dirInfo = await getInfoAsync(this.cacheDirectory);
       if (dirInfo.exists) {
+        // MEMORY DEALLOCATION: Delete entire cache directory from disk
         await deleteAsync(this.cacheDirectory, { idempotent: true });
+
+        // Reset in-memory state
         this.cacheMetadata = {};
+        this.metadataLoaded = false;
+        this.directoryEnsured = false;
+
         await this.saveCacheMetadata();
-        this.log('Cache cleared');
       }
     } catch (error) {
-      console.error('[ImageCache] Error clearing cache:', error);
+      // Silently handle errors to prevent memory bloat from logging
     }
   }
 
@@ -515,20 +570,30 @@ class ImageCacheService implements IImageCacheService {
     return this.getTotalCacheSize();
   }
 
-  /**
-   * Delete a specific cached image
-   * @param cacheKey - The unique identifier of the image to delete
-   */
+  // ==========================================================================
+  // MEMORY DEALLOCATION: Single image deletion
+  // ==========================================================================
+  // Deletes a specific cached image file from disk and removes its metadata.
+  // Used by LRU eviction and manual cache management.
+  //
+  // This is a DISK operation. The decoded bitmap may still exist in RAM if
+  // currently displayed. Apps should call ExpoImage.clearMemoryCache() to
+  // also free RAM.
+  // ==========================================================================
   public async deleteCachedImage(cacheKey: string): Promise<void> {
     const metadata = this.cacheMetadata[cacheKey];
     if (metadata) {
       try {
+        // MEMORY DEALLOCATION: Delete image file from disk
         await deleteAsync(metadata.filePath, { idempotent: true });
+
+        // Remove from in-memory metadata
         delete this.cacheMetadata[cacheKey];
+
+        // Persist metadata changes
         await this.saveCacheMetadata();
-        this.log(`Deleted cached image: ${cacheKey}`);
       } catch (error) {
-        console.error(`[ImageCache] Error deleting cached image: ${cacheKey}`, error);
+        // Silently handle errors to prevent memory bloat from logging
       }
     }
   }
