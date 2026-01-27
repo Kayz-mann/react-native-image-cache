@@ -1,6 +1,6 @@
 {
   "name": "@kayzmann/react-native-image-cache",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Production-ready image caching for React Native with LRU eviction, S3 presigned URL support, and Instagram-like offline experience",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
