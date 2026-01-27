@@ -91,10 +91,10 @@ yarn add @kayzmann/react-native-image-cache
 
 ```bash
 # If using Expo (recommended):
-npx expo install expo-file-system expo-image
+npx expo install expo-file-system expo-image expo-image-manipulator
 
 # If using bare React Native:
-npm install expo-file-system expo-image
+npm install expo-file-system expo-image expo-image-manipulator
 ```
 
 ### Basic Usage
@@ -149,7 +149,7 @@ imageCacheService.updateConfig(instagramLikePreset);
 | `instagramLikePreset` | 300 MB | 60 days | 6 | Yes (85%) | Social media apps |
 | `ecommercePreset` | 150 MB | 45 days | 4 | No | Marketplace/product images |
 
-> **Note on Compression:** When compression is enabled, the library uses a **lossless compression algorithm** that reduces file size while maintaining 100% image quality. The percentages shown (70%, 75%, 85%) represent quality settings that balance compression efficiency with visual fidelity, but the compression itself preserves the original image data without degradation.
+> **Note on Compression:** When compression is enabled, the library uses `expo-image-manipulator` to compress images using **lossy JPEG compression**. The percentages shown (70%, 75%, 85%) represent quality settings that balance file size reduction with visual fidelity. Higher values (like 85%) maintain better image quality but result in larger files, while lower values (like 70%) produce smaller files with more visible compression artifacts. This is ideal for reducing cache size when storage is limited.
 
 ### Custom Configuration
 
@@ -160,6 +160,8 @@ imageCacheService.updateConfig({
   maxCacheSizeMB: 100,          // Max cache size (MB)
   maxCacheAgeDays: 30,          // Auto-delete images older than 30 days
   maxConcurrentDownloads: 3,    // Prevent memory issues
+  enableCompression: true,      // Enable JPEG compression (default: false)
+  compressionQuality: 0.8,      // Compression quality 0.0-1.0 (default: 0.85)
   enableDebugLogging: __DEV__,  // Log cache operations
   onCacheHit: (key) => console.log('Cache hit:', key),
   onCacheMiss: (key) => console.log('Cache miss:', key),

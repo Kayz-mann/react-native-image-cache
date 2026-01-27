@@ -7,7 +7,9 @@ import {
   deleteAsync,
   writeAsStringAsync,
   readAsStringAsync,
+  moveAsync,
 } from 'expo-file-system/legacy';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 
 import type {
   ImageCacheConfig,
@@ -414,18 +416,64 @@ class ImageCacheService implements IImageCacheService {
         await this.ensureCacheDirectory();
         const localPath = this.getLocalFilePath(cacheKey);
 
-        const downloadResult = await downloadAsync(url, localPath);
+        // Download to temporary path first
+        const tempPath = `${localPath}.tmp`;
+        const downloadResult = await downloadAsync(url, tempPath);
 
         if (downloadResult.status === 200) {
+          let finalPath = localPath;
+
+          // Apply compression if enabled
+          if (this.config.enableCompression) {
+            try {
+              const manipResult = await manipulateAsync(
+                tempPath,
+                [], // No transformations, just compression
+                {
+                  compress: this.config.compressionQuality,
+                  format: SaveFormat.JPEG,
+                }
+              );
+
+              // Move compressed image to final location
+              await deleteAsync(localPath, { idempotent: true });
+              await moveAsync({
+                from: manipResult.uri,
+                to: localPath,
+              });
+              finalPath = localPath;
+
+              // Clean up temp file
+              await deleteAsync(tempPath, { idempotent: true });
+            } catch (compressionError) {
+              // If compression fails, fall back to uncompressed
+              if (__DEV__) {
+                console.warn('[ImageCache] Compression failed, using original:', compressionError);
+              }
+              // Move temp file to final location
+              await deleteAsync(localPath, { idempotent: true });
+              await moveAsync({
+                from: tempPath,
+                to: localPath,
+              });
+            }
+          } else {
+            // No compression - move temp file to final location
+            await deleteAsync(localPath, { idempotent: true });
+            await moveAsync({
+              from: tempPath,
+              to: localPath,
+            });
+          }
 
           // Get file size
-          const fileInfo = await getInfoAsync(localPath);
+          const fileInfo = await getInfoAsync(finalPath);
           const fileSize = (fileInfo as any).size || 0;
 
           // Add to metadata
           const now = Date.now();
           this.cacheMetadata[cacheKey] = {
-            filePath: localPath,
+            filePath: finalPath,
             size: fileSize,
             lastAccessed: now,
             createdAt: now,
@@ -435,7 +483,7 @@ class ImageCacheService implements IImageCacheService {
           // Evict old images if cache is too large
           await this.evictIfNeeded();
 
-          return localPath;
+          return finalPath;
         } else {
           // CRITICAL: Only log errors in dev mode to prevent memory bloat
           if (__DEV__) {
