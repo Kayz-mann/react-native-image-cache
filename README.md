@@ -210,21 +210,88 @@ For more control:
 import { useCachedImage } from '@kayzmann/react-native-image-cache';
 
 function MyComponent() {
-  const { source, isCached, isLoading, refresh } = useCachedImage({
+  const { source, isCached, isLoading, refresh, hasError, onError } = useCachedImage({
     url: trade.serviceImageUrl,
     cacheKey: trade.serviceImage,
     fallbackUrl: DEFAULT_IMAGE,
+    itemId: trade.id,             // Optional: for event context
+    imageSource: 'detail',        // Optional: 'list' | 'detail' | 'unknown'
+    onUrlExpired: refetchData,    // Optional: callback when URL expires
   });
 
   return (
     <View>
-      <Image source={{ uri: source }} style={{ width: 100, height: 100 }} />
+      <Image
+        source={{ uri: source }}
+        style={{ width: 100, height: 100 }}
+        onError={onError}  // Handle expired URLs
+      />
       {isCached && <Text>✅ Cached</Text>}
       {isLoading && <ActivityIndicator />}
+      {hasError && <Text>⚠️ Error loading</Text>}
       <Button title="Refresh" onPress={refresh} />
     </View>
   );
 }
+```
+
+### Handling URL Expiration Events (NEW)
+
+When pre-signed URLs expire (403 errors), the library emits events that your screens can listen to:
+
+```tsx
+import {
+  CachedImage,
+  subscribeToImageUrlExpired
+} from '@kayzmann/react-native-image-cache';
+import { useEffect } from 'react';
+
+function TradeListScreen() {
+  const { data: trades, refetch } = useQuery('trades', fetchTrades);
+
+  // Listen for URL expiration events and refetch data
+  useEffect(() => {
+    const unsubscribe = subscribeToImageUrlExpired((payload) => {
+      console.log('URL expired for:', payload.cacheKey);
+      console.log('Source:', payload.source); // 'list' | 'detail' | 'unknown'
+      console.log('Item ID:', payload.itemId);
+
+      // Refetch data to get fresh pre-signed URLs
+      refetch();
+    });
+
+    return unsubscribe;
+  }, [refetch]);
+
+  return (
+    <FlatList
+      data={trades}
+      renderItem={({ item }) => (
+        <CachedImage
+          url={item.serviceImageUrl}
+          cacheKey={item.serviceImage}
+          itemId={item.id}           // Helps identify which item failed
+          imageSource="list"          // Helps identify where it failed
+          style={{ width: 100, height: 100 }}
+        />
+      )}
+    />
+  );
+}
+```
+
+#### Configuring Event Debouncing
+
+Events are debounced by default (5 seconds) to prevent flooding when multiple images fail:
+
+```tsx
+import { configureImageEvents } from '@kayzmann/react-native-image-cache';
+
+// In your App.tsx
+configureImageEvents({
+  debounceMs: 3000,              // Emit at most once every 3 seconds
+  enableDebugLogging: __DEV__,   // Log events in development
+});
 ```
 
 ### Manual Cache Operations
@@ -284,12 +351,27 @@ const sizeInBytes = await imageCacheService.getCacheSize();
 ### Handling Expired URLs
 
 ```typescript
-// 1. App tries to cache image using expired presigned URL
+// 1. App tries to load image using expired presigned URL
 // 2. Gets 403 Forbidden (URL expired)
-// 3. Cache logs the failure but doesn't crash
-// 4. Next time trade list refreshes, backend sends fresh presigned URL
-// 5. Cache successfully downloads and stores the image
-// 6. Future requests use cached bytes (even if URL expires again)
+// 3. CachedImage emits URL_EXPIRED event (debounced)
+// 4. Parent component receives event and refetches data
+// 5. Backend sends fresh presigned URL
+// 6. Image reloads with fresh URL and caches for future
+```
+
+### URL Expiration Event Flow
+
+```
+┌──────────────────┐    403 Error    ┌───────────────────┐
+│   CachedImage    │ ──────────────> │  URL_EXPIRED      │
+│   Component      │                 │  Event (debounced)│
+└──────────────────┘                 └─────────┬─────────┘
+                                               │
+                                               v
+┌──────────────────┐    Fresh URLs   ┌───────────────────┐
+│   List Screen    │ <────────────── │  refetchData()    │
+│   (subscriber)   │                 │  called           │
+└──────────────────┘                 └───────────────────┘
 ```
 
 ## 🎨 Components

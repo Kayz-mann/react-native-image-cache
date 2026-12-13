@@ -14,6 +14,8 @@ interface ImageWithShimmerProps {
   cacheKey?: string; // Stable key for caching (e.g., S3 file key)
   shimmerColors?: [string, string, string]; // Custom shimmer gradient colors
   backgroundColor?: string; // Custom background color
+  /** Callback when all image sources fail to load (including fallbacks) */
+  onError?: () => void;
 }
 
 /**
@@ -45,6 +47,7 @@ export const ImageWithShimmer: React.FC<ImageWithShimmerProps> = React.memo(
     cacheKey,
     shimmerColors = ['#E5E7EB', '#F3F4F6', '#E5E7EB'],
     backgroundColor = '#E5E7EB',
+    onError: onErrorProp,
   }) => {
     const [isLoading, setIsLoading] = useState(true);
     const [currentSource, setCurrentSource] = useState(source);
@@ -95,6 +98,10 @@ export const ImageWithShimmer: React.FC<ImageWithShimmerProps> = React.memo(
         setIsLoading(false); // All sources failed
         if (__DEV__) {
           console.warn(`[ImageWithShimmer] All sources failed for ${cacheKey}`);
+        }
+        // Notify parent that all sources failed (likely URL expiration)
+        if (onErrorProp) {
+          onErrorProp();
         }
       }
     };

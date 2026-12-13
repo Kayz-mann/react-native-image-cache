@@ -27,12 +27,20 @@ interface CachedImageProps {
   shimmerColors?: [string, string, string];
   /** Custom background color */
   backgroundColor?: string;
+  /** Optional item ID for context when emitting expiration events */
+  itemId?: string | number;
+  /** Source context - 'list' for lists, 'detail' for detail views */
+  imageSource?: 'list' | 'detail' | 'unknown';
+  /** Callback when URL expires and refresh is needed */
+  onUrlExpired?: () => void;
+  /** Maximum retry attempts for failed loads (default: 1) */
+  maxRetries?: number;
 }
 
 /**
  * CachedImage Component
  *
- * Displays an image with automatic local caching.
+ * Displays an image with automatic local caching and URL expiration handling.
  *
  * ## How It Solves The S3 Presigned URL Problem:
  *
@@ -48,10 +56,17 @@ interface CachedImageProps {
  * 4. If YES: Use cached bytes (even with new presigned URL)
  * 5. If NO: Download from new presigned URL and cache
  *
+ * ## URL Expiration Handling (NEW):
+ * When a pre-signed URL expires (403 error), the component:
+ * 1. Emits a `URL_EXPIRED` event (debounced to prevent flooding)
+ * 2. Calls the optional `onUrlExpired` callback
+ * 3. Parent components can listen and refetch data to get fresh URLs
+ *
  * ## Flow:
  * 1. Check if image is cached locally (using cacheKey)
  * 2. If cached: Display local file instantly
- * 3. If not cached: Display from URL and download in background for next time
+ * 3. If not cached: Display from URL and download in background
+ * 4. If URL fails: Emit event and retry with fresh URL after data refetch
  *
  * ## Example:
  * ```tsx
@@ -67,6 +82,9 @@ interface CachedImageProps {
  *   cacheKey={trade.serviceImage}    // Never changes
  *   fallbackUrl={DEFAULT_PLACEHOLDER}
  *   className="w-16 h-16 rounded-lg"
+ *   itemId={trade.id}                // For event context
+ *   imageSource="list"               // 'list' | 'detail' | 'unknown'
+ *   onUrlExpired={refetchData}       // Optional callback
  * />
  *
  * // First render: Downloads from serviceImageUrl, caches as "trade_photo_9_aad6a00c7dfe5175.jpg"
@@ -74,14 +92,17 @@ interface CachedImageProps {
  * // Even offline: Shows cached image!
  * ```
  *
- * @example
+ * ## Listening for URL Expiration in List Screens:
  * ```tsx
- * <CachedImage
- *   url={trade.serviceImageUrl}
- *   cacheKey={trade.serviceImage}
- *   fallbackUrl={DEFAULT_PLACEHOLDER}
- *   className="w-16 h-16 rounded-lg"
- * />
+ * import { subscribeToImageUrlExpired } from '@kayzmann/react-native-image-cache';
+ *
+ * useEffect(() => {
+ *   const unsubscribe = subscribeToImageUrlExpired((payload) => {
+ *     console.log('URL expired:', payload.cacheKey);
+ *     refetchTrades(); // Get fresh pre-signed URLs
+ *   });
+ *   return unsubscribe;
+ * }, [refetchTrades]);
  * ```
  */
 export const CachedImage: React.FC<CachedImageProps> = React.memo(
@@ -97,11 +118,19 @@ export const CachedImage: React.FC<CachedImageProps> = React.memo(
     fallbackComponent,
     shimmerColors,
     backgroundColor,
+    itemId,
+    imageSource = 'unknown',
+    onUrlExpired,
+    maxRetries = 1,
   }) => {
-    const { source, isCached } = useCachedImage({
+    const { source, isCached, onError } = useCachedImage({
       url,
       cacheKey,
       fallbackUrl,
+      itemId,
+      imageSource,
+      onUrlExpired,
+      maxRetries,
     });
 
     // If no source available, show custom fallback or empty view
@@ -127,6 +156,8 @@ export const CachedImage: React.FC<CachedImageProps> = React.memo(
         cacheKey={cacheKey}
         shimmerColors={shimmerColors}
         backgroundColor={backgroundColor}
+        // Handle image load errors (e.g., expired pre-signed URLs)
+        onError={onError}
       />
     );
   }

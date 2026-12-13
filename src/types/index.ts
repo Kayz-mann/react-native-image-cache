@@ -95,3 +95,36 @@ export interface IImageCacheService {
   /** Update cache configuration */
   updateConfig(config: Partial<ImageCacheConfig>): void;
 }
+
+// ============================================================================
+// URL Expiration Event Types
+// ============================================================================
+
+/**
+ * Payload emitted when a pre-signed URL expires
+ */
+export interface ImageUrlExpiredPayload {
+  /** The stable cache key that failed to load */
+  cacheKey: string;
+  /** Optional identifier (e.g., item ID) for context */
+  itemId?: string | number;
+  /** Source context - helps identify where the image was displayed */
+  source: 'list' | 'detail' | 'unknown';
+  /** Timestamp when the error occurred */
+  timestamp: number;
+}
+
+/**
+ * Configuration for the image events system
+ */
+export interface ImageEventsConfig {
+  /** Debounce time in milliseconds (default: 5000) */
+  debounceMs?: number;
+  /** Enable debug logging (default: false in production) */
+  enableDebugLogging?: boolean;
+}
+
+/**
+ * Source context for images - used to identify where the image is displayed
+ */
+export type ImageSourceContext = 'list' | 'detail' | 'unknown';

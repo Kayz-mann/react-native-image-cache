@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-02-05
+
+### Added
+
+- **URL Expiration Event System**: Automatic detection and notification when pre-signed URLs expire
+  - `subscribeToImageUrlExpired()` - Subscribe to URL expiration events
+  - `emitImageUrlExpired()` - Manually emit expiration events
+  - `configureImageEvents()` - Configure debounce timing and debug logging
+  - `IMAGE_EVENTS` constant for event names
+- **New CachedImage Props**:
+  - `itemId` - Optional identifier for event context
+  - `imageSource` - Context identifier ('list' | 'detail' | 'unknown')
+  - `onUrlExpired` - Callback when URL expires
+  - `maxRetries` - Maximum retry attempts for failed loads
+- **New useCachedImage Returns**:
+  - `hasError` - Boolean indicating if an error occurred
+  - `onError` - Callback to handle image load errors
+- **New Hook**: `useImageUrlExpiredListener` - React hook for subscribing to expiration events
+- **New Types**:
+  - `ImageUrlExpiredPayload` - Event payload type
+  - `ImageEventsConfig` - Event configuration type
+  - `ImageSourceContext` - Source context type
+
+### Changed
+
+- `useCachedImage` now accepts additional options: `itemId`, `imageSource`, `onUrlExpired`, `maxRetries`
+- `ImageWithShimmer` now accepts `onError` prop for error handling
+- Updated README with URL expiration handling documentation
+
+### How It Works
+
+When an image fails to load (403 Forbidden from expired pre-signed URL):
+1. The `CachedImage` component detects the error
+2. Emits a debounced `URL_EXPIRED` event (prevents flooding)
+3. Parent components can subscribe and refetch data
+4. Fresh URLs are received from the backend
+5. Images reload automatically
+
+---
+
 ## [1.1.0] - 2026-01-27
 
 ### Added
