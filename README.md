@@ -395,6 +395,10 @@ Main component for displaying cached images.
 | `fallbackComponent` | `ReactNode` | No | Custom fallback when no source |
 | `shimmerColors` | `[string, string, string]` | No | Custom shimmer colors |
 | `backgroundColor` | `string` | No | Custom background color |
+| `itemId` | `string \| number` | No | Item identifier, passed through on expiration events |
+| `imageSource` | `'list' \| 'detail' \| 'unknown'` | No | Where the image is shown (default: `'unknown'`) |
+| `onUrlExpired` | `() => void` | No | Called when the URL is detected as expired |
+| `maxRetries` | `number` | No | Retry attempts for a failed load (default: `1`) |
 
 ### `<ImageWithShimmer />`
 
@@ -413,6 +417,10 @@ interface UseCachedImageOptions {
   url: string | undefined;        // Pre-signed URL
   cacheKey: string | undefined;   // Stable cache key
   fallbackUrl?: string;           // Fallback URL
+  itemId?: string | number;       // Item id, passed through on expiration events
+  imageSource?: 'list' | 'detail' | 'unknown';  // Where it is shown
+  onUrlExpired?: () => void;      // Called when the URL is detected as expired
+  maxRetries?: number;            // Retry attempts for a failed load (default: 1)
 }
 ```
 
@@ -424,6 +432,8 @@ interface UseCachedImageResult {
   isLoading: boolean;             // Is downloading/caching
   isCached: boolean;              // Is from local cache
   refresh: () => Promise<void>;   // Force re-download
+  hasError: boolean;              // Did the load fail
+  onError: () => void;            // Report a load failure to the hook
 }
 ```
 
